@@ -458,7 +458,6 @@
   []
   (.log js/console (clj->js @http/network-averages)))
 
-
 (defn print-last-exception
   []
   (some-> errors/last-exception ex/print-throwable))
