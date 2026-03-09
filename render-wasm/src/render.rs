@@ -40,6 +40,10 @@ const VIEWPORT_INTEREST_AREA_THRESHOLD: i32 = 3;
 const MAX_BLOCKING_TIME_MS: i32 = 32;
 const NODE_BATCH_THRESHOLD: i32 = 3;
 const BLUR_DOWNSCALE_THRESHOLD: f32 = 8.0;
+// Tile margin for non-clipping shapes in the selrect early-out check.
+// Non-clipping frames/groups can have children extending beyond their selrect.
+// 10 tiles = 5120px at 1x zoom — generous enough for most overflow scenarios.
+const NON_CLIP_TILE_MARGIN: i32 = 10;
 
 type ClipStack = Vec<(Rect, Option<Corners>, Matrix)>;
 
@@ -2378,20 +2382,20 @@ impl RenderState {
         // Copy interest_rect to avoid holding an immutable borrow on self
         let interest_rect = self.tile_viewbox.interest_rect;
 
-        // Fast path: check selrect against interest area first.
-        // For clipping shapes, selrect IS the bounds (no children extend beyond).
-        // For non-clipping shapes, this is a conservative early-out: if the selrect
-        // is outside the interest area, the shape is likely off-screen. We still
-        // compute full extrect for non-clipping shapes that pass the selrect check.
-        if shape.clip_content {
-            let selrect_tiles = tiles::get_tiles_for_rect(shape.selrect, tile_size);
-            if selrect_tiles.x1() > interest_rect.x2()
-                || selrect_tiles.x2() < interest_rect.x1()
-                || selrect_tiles.y1() > interest_rect.y2()
-                || selrect_tiles.y2() < interest_rect.y1()
-            {
-                return TileRect(0, 0, -1, -1);
-            }
+        // Fast path: check selrect against interest area before computing full extrect.
+        // For clipping shapes, selrect IS the bounds (children can't extend beyond),
+        // so we can use exact selrect check with no margin.
+        // For non-clipping shapes, children may extend beyond selrect, so we add a
+        // generous margin. If the selrect is far outside the interest area (beyond the
+        // margin), the shape and its children are almost certainly off-screen.
+        let selrect_tiles = tiles::get_tiles_for_rect(shape.selrect, tile_size);
+        let margin = if shape.clip_content { 0 } else { NON_CLIP_TILE_MARGIN };
+        if selrect_tiles.x1() > interest_rect.x2() + margin
+            || selrect_tiles.x2() < interest_rect.x1() - margin
+            || selrect_tiles.y1() > interest_rect.y2() + margin
+            || selrect_tiles.y2() < interest_rect.y1() - margin
+        {
+            return TileRect(0, 0, -1, -1);
         }
 
         let extrect = self.get_cached_extrect(shape, tree, scale);
