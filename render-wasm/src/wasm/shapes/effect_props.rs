@@ -27,7 +27,6 @@ use crate::{with_current_shape_mut, STATE};
 ///   [20]    u8   style
 ///   [21]    u8   hidden (0 = false, 1 = true)
 ///   [22-23] u8   padding
-
 const HEADER_SIZE: usize = 12; // 8 bytes blur + 4 bytes shadow count
 const SHADOW_ENTRY_SIZE: usize = 24;
 
@@ -52,8 +51,7 @@ pub extern "C" fn set_shape_effects() {
         }
 
         // Parse shadow count
-        let shadow_count =
-            u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        let shadow_count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
 
         // Clear and set shadows
         shape.clear_shadows();

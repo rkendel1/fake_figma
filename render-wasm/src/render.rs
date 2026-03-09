@@ -2387,7 +2387,11 @@ impl RenderState {
         // generous margin. If the selrect is far outside the interest area (beyond the
         // margin), the shape and its children are almost certainly off-screen.
         let selrect_tiles = tiles::get_tiles_for_rect(shape.selrect, tile_size);
-        let margin = if shape.clip_content { 0 } else { NON_CLIP_TILE_MARGIN };
+        let margin = if shape.clip_content {
+            0
+        } else {
+            NON_CLIP_TILE_MARGIN
+        };
         if selrect_tiles.x1() > interest_rect.x2() + margin
             || selrect_tiles.x2() < interest_rect.x1() - margin
             || selrect_tiles.y1() > interest_rect.y2() + margin
@@ -2614,6 +2618,7 @@ impl RenderState {
         false
     }
 
+    #[allow(dead_code)]
     pub fn is_tile_rebuild_in_progress(&self) -> bool {
         self.tile_rebuild_in_progress
     }

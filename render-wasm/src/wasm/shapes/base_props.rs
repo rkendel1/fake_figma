@@ -124,8 +124,8 @@ pub extern "C" fn set_shape_base_props() {
     // Layout: [104 bytes base props] [4 bytes child_count (u32 LE)] [16 bytes per child UUID]
     let children = if bytes.len() >= RAW_BASE_PROPS_SIZE + 4 {
         let remaining = &bytes[RAW_BASE_PROPS_SIZE..];
-        let child_count = u32::from_le_bytes([remaining[0], remaining[1], remaining[2], remaining[3]])
-            as usize;
+        let child_count =
+            u32::from_le_bytes([remaining[0], remaining[1], remaining[2], remaining[3]]) as usize;
 
         let children_data = &remaining[4..];
         let mut children = Vec::with_capacity(child_count);
