@@ -244,22 +244,57 @@ impl ShapesPoolImpl {
         }
     }
 
-    /// Invalidate the extrect cache for a shape and all its ancestors.
-    /// This ensures that when a child's bounds change, parent extrect
-    /// caches are also invalidated so they get recalculated on next access.
+    /// Update the extrect cache for a shape and its ancestors after a shape changes.
+    ///
+    /// The changed shape's cache is invalidated and recomputed. Then, instead of
+    /// invalidating all ancestor caches (forcing expensive O(subtree) recomputation),
+    /// we **expand** each ancestor's cached extrect to include the child's new extrect.
+    ///
+    /// This is conservative — ancestor extrects may be slightly larger than the true
+    /// minimum, but this is always correct for tile assignment (shapes won't be missed).
+    /// The cache is "tightened" on the next full recomputation (e.g., via warm_extrect_cache).
     pub fn invalidate_extrect_with_ancestors(&mut self, id: &Uuid) {
-        let mut current_id = Some(*id);
+        // First, invalidate the changed shape's own cache so it gets recomputed
+        if let Some(idx) = self.uuid_to_idx.get(id).copied() {
+            self.shapes[idx].invalidate_extrect();
+        } else {
+            return;
+        }
+
+        // Compute the changed shape's new extrect.
+        // Reborrow &mut self as &self for the immutable calculate_extrect call.
+        let child_extrect = {
+            let pool: &ShapesPoolImpl = self;
+            let idx = pool.uuid_to_idx[id];
+            let shape = &pool.shapes[idx];
+            shape.calculate_extrect(pool, 1.0)
+        };
+
+        // Walk up ancestors and expand their cached extrects
+        let parent_id = {
+            let idx = self.uuid_to_idx[id];
+            self.shapes[idx].parent_id
+        };
+        let mut current_id = parent_id;
         while let Some(cid) = current_id {
             if cid.is_nil() {
                 break;
             }
             if let Some(idx) = self.uuid_to_idx.get(&cid).copied() {
                 let shape = &self.shapes[idx];
-                // If cache is already empty, ancestors are also already invalidated
-                if shape.extrect_cache.borrow().is_none() {
-                    break;
+                let mut cache = shape.extrect_cache.borrow_mut();
+                match cache.as_mut() {
+                    Some(cached_rect) => {
+                        // Expand the cached extrect to include the child's new extrect
+                        cached_rect.join(child_extrect);
+                    }
+                    None => {
+                        // No cache yet — nothing to expand, stop walking
+                        // (ancestors above also won't have useful caches)
+                        break;
+                    }
                 }
-                self.shapes[idx].invalidate_extrect();
+                drop(cache);
                 current_id = self.shapes[idx].parent_id;
             } else {
                 break;
