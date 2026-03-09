@@ -1244,8 +1244,6 @@ impl RenderState {
         let current_fast_mode = self.options.is_fast_mode();
         self.options.set_fast_mode(true);
 
-        // Skip tile rebuilding during preview - we'll do it at the end
-        // Just rebuild tiles for touched shapes and render synchronously
         self.rebuild_touched_tiles(tree);
 
         // Use the sync render path

@@ -1143,15 +1143,20 @@
   "Asynchronously process shapes in chunks, yielding to the browser between chunks.
    Returns a promise that resolves when all shapes are processed.
 
-   Renders a preview only periodically during loading to show progress,
-   then does a full tile-based render at the end."
-  [shapes render-callback]
+   When visible-count > 0, renders a preview right after visible shapes are loaded
+   (viewport-aware prioritization). Otherwise falls back to standard 25%/50%/75%."
+  [shapes render-callback visible-count]
   (let [total-shapes (count shapes)
         total-chunks (mth/ceil (/ total-shapes SHAPES_CHUNK_SIZE))
-        ;; Render at 25%, 50%, 75% of loading
-        render-at-chunks (set [(mth/floor (* total-chunks 0.25))
-                               (mth/floor (* total-chunks 0.5))
-                               (mth/floor (* total-chunks 0.75))])]
+        ;; When we have visible shapes prioritized, preview right after them.
+        ;; Otherwise use standard 25%/50%/75% milestones.
+        render-at-chunks (if (and (pos? visible-count) (< visible-count total-shapes))
+                           (let [boundary (mth/ceil (/ visible-count SHAPES_CHUNK_SIZE))]
+                             (into #{boundary}
+                                   [(mth/floor (* total-chunks 0.33))
+                                    (mth/floor (* total-chunks 0.66))]))
+                           (set [(mth/floor (* total-chunks 0.33))
+                                 (mth/floor (* total-chunks 0.66))]))]
     (p/create
      (fn [resolve _reject]
        (letfn [(process-next-chunk [index thumbnails-acc full-acc chunk-count]
@@ -1236,23 +1241,76 @@
             (keep #(get objects %))
             all-ordered-ids))))
 
+(defn- partition-visible-first
+  "Reorders shapes so viewport-visible shapes (and their ancestors) come first.
+   Maintains tree order within each group to preserve parent-before-child invariant.
+   Returns [reordered-shapes visible-count]."
+  [shapes objects vbox]
+  (let [vx1 (:x vbox)
+        vy1 (:y vbox)
+        vx2 (+ vx1 (:width vbox))
+        vy2 (+ vy1 (:height vbox))
+
+        ;; Find shapes whose selrect intersects viewport
+        visible-ids
+        (persistent!
+         (reduce (fn [acc shape]
+                   (let [selrect (get shape :selrect)]
+                     (if (and selrect
+                              (let [sx1 (dm/get-prop selrect :x1)
+                                    sy1 (dm/get-prop selrect :y1)
+                                    sx2 (dm/get-prop selrect :x2)
+                                    sy2 (dm/get-prop selrect :y2)]
+                                (not (or (> sx1 vx2) (< sx2 vx1)
+                                         (> sy1 vy2) (< sy2 vy1)))))
+                       (conj! acc (dm/get-prop shape :id))
+                       acc)))
+                 (transient #{})
+                 shapes))
+
+        ;; Walk up ancestors for each visible shape to ensure parents load first
+        priority-ids
+        (loop [queue (seq visible-ids)
+               result visible-ids]
+          (if-not queue
+            result
+            (let [id (first queue)
+                  parent-id (get (get objects id) :parent-id)]
+              (if (and parent-id
+                       (not (contains? result parent-id)))
+                (recur (cons parent-id (next queue))
+                       (conj result parent-id))
+                (recur (next queue) result)))))
+
+        ;; Partition maintaining original (tree) order
+        visible (filterv #(contains? priority-ids (dm/get-prop % :id)) shapes)
+        remaining (filterv #(not (contains? priority-ids (dm/get-prop % :id))) shapes)]
+    [(into visible remaining) (count visible)]))
+
 (defn set-objects
   "Set all shape objects for rendering.
 
    Shapes are processed in tree order (parents before children)
-   to maintain proper shape reference consistency in WASM."
+   to maintain proper shape reference consistency in WASM.
+   When vbox is provided, viewport-visible shapes are loaded first
+   for faster first meaningful render."
   ([objects]
-   (set-objects objects nil))
+   (set-objects objects nil nil))
   ([objects render-callback]
+   (set-objects objects render-callback nil))
+  ([objects render-callback vbox]
    (perf/begin-measure "set-objects")
    (let [shapes (shapes-in-tree-order objects)
+         [shapes visible-count] (if (some? vbox)
+                                  (partition-visible-first shapes objects vbox)
+                                  [shapes 0])
          total-shapes (count shapes)]
      (if (< total-shapes ASYNC_THRESHOLD)
        (set-objects-sync shapes render-callback)
        (do
          (begin-shapes-loading!)
          (try
-           (-> (set-objects-async shapes render-callback)
+           (-> (set-objects-async shapes render-callback visible-count)
                (p/catch (fn [error]
                           (end-shapes-loading!)
                           (js/console.error "Async WASM shape loading failed" error))))
@@ -1396,10 +1454,12 @@
    (let [rgba         (sr-clr/hex->u32argb background 1)
          shapes       (into [] (vals base-objects))
          total-shapes (count shapes)]
-     (h/call wasm/internal-module "_set_canvas_background" rgba)
+     ;; Only set the color — skip rebuild_tiles_shallow since pool is empty.
+     ;; The full tile rebuild happens after shapes are loaded via render-finish.
+     (h/call wasm/internal-module "_set_canvas_background_color" rgba)
      (h/call wasm/internal-module "_set_view" zoom (- (:x vbox)) (- (:y vbox)))
      (h/call wasm/internal-module "_init_shapes_pool" total-shapes)
-     (set-objects base-objects callback))))
+     (set-objects base-objects callback vbox))))
 
 (def ^:private default-context-options
   #js {:antialias false
