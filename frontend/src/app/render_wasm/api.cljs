@@ -1056,8 +1056,14 @@
     (when (= type :text)
       (set-shape-grow-type grow-type))
 
-    (set-shape-layout shape)
-    (set-layout-data shape)
+    ;; Only call layout WASM functions for shapes that are layout containers
+    ;; or children of layouts. Shapes without layout properties (pure rects,
+    ;; circles, text, paths) skip these calls entirely.
+    (when (or (ctl/any-layout? shape)
+              (some? (get shape :layout-item-h-sizing))
+              (some? (get shape :layout-item-v-sizing)))
+      (set-shape-layout shape)
+      (set-layout-data shape))
 
     (let [pending_thumbnails (into [] (concat
                                        (set-shape-text-content id content)
