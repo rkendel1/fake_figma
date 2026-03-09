@@ -17,6 +17,7 @@
    [app.render-wasm.helpers :as h]
    [app.render-wasm.mem :as mem]
    [app.render-wasm.serializers :as sr]
+   [app.render-wasm.serializers.color :as sr-clr]
    [app.render-wasm.wasm :as wasm]))
 
 ;; Binary layout constants matching Rust implementation:
@@ -190,4 +191,86 @@
 
       (h/call wasm/internal-module "_set_shape_base_props")
 
+      nil)))
+
+;; Binary layout for batched blur + shadows:
+;;
+;; Header (12 bytes):
+;; | Offset | Size | Field         | Type       |
+;; |--------|------|---------------|------------|
+;; | 0      | 1    | blur_present  | u8         |
+;; | 1      | 1    | blur_type     | u8         |
+;; | 2      | 1    | blur_hidden   | u8         |
+;; | 3      | 1    | padding       | -          |
+;; | 4      | 4    | blur_value    | f32 LE     |
+;; | 8      | 4    | shadow_count  | u32 LE     |
+;;
+;; Per shadow (24 bytes each):
+;; | Offset | Size | Field    | Type       |
+;; |--------|------|----------|------------|
+;; | 0      | 4    | color    | u32 LE     |
+;; | 4      | 4    | blur     | f32 LE     |
+;; | 8      | 4    | spread   | f32 LE     |
+;; | 12     | 4    | offset_x | f32 LE     |
+;; | 16     | 4    | offset_y | f32 LE     |
+;; | 20     | 1    | style    | u8         |
+;; | 21     | 1    | hidden   | u8         |
+;; | 22     | 2    | padding  | -          |
+
+(def ^:const EFFECTS-HEADER-SIZE 12)
+(def ^:const SHADOW-ENTRY-SIZE 24)
+
+(defn set-shape-effects
+  "Set blur and shadows in a single WASM call.
+
+   Replaces:
+   - set-shape-blur / clear-shape-blur
+   - clear-shape-shadows + N × add-shape-shadow
+
+   Returns nil."
+  [blur shadows]
+  (when wasm/context-initialized?
+    (let [shadow-count (count shadows)
+          total-size   (+ EFFECTS-HEADER-SIZE (* shadow-count SHADOW-ENTRY-SIZE))
+          offset       (mem/alloc total-size)
+          heap         (mem/get-heap-u8)
+          dview        (js/DataView. (.-buffer heap))]
+
+      ;; Write blur header
+      (if (some? blur)
+        (let [type   (-> blur :type sr/translate-blur-type)
+              hidden (if (:hidden blur) 1 0)
+              value  (:value blur)]
+          (.setUint8 dview offset 1)          ;; blur_present
+          (.setUint8 dview (+ offset 1) type) ;; blur_type
+          (.setUint8 dview (+ offset 2) hidden) ;; blur_hidden
+          (.setFloat32 dview (+ offset 4) value true)) ;; blur_value
+        (do
+          (.setUint8 dview offset 0)          ;; blur_present = 0
+          (.setUint8 dview (+ offset 1) 0)
+          (.setUint8 dview (+ offset 2) 0)
+          (.setFloat32 dview (+ offset 4) 0.0 true)))
+
+      ;; Write shadow count
+      (.setUint32 dview (+ offset 8) shadow-count true)
+
+      ;; Write shadow entries
+      (loop [i 0
+             shadows-seq (seq shadows)]
+        (when shadows-seq
+          (let [shadow       (first shadows-seq)
+                entry-offset (+ offset EFFECTS-HEADER-SIZE (* i SHADOW-ENTRY-SIZE))
+                color        (get shadow :color)
+                rgba         (sr-clr/hex->u32argb (get color :color)
+                                                  (get color :opacity))]
+            (.setUint32 dview entry-offset rgba true)
+            (.setFloat32 dview (+ entry-offset 4) (get shadow :blur) true)
+            (.setFloat32 dview (+ entry-offset 8) (get shadow :spread) true)
+            (.setFloat32 dview (+ entry-offset 12) (get shadow :offset-x) true)
+            (.setFloat32 dview (+ entry-offset 16) (get shadow :offset-y) true)
+            (.setUint8 dview (+ entry-offset 20) (sr/translate-shadow-style (get shadow :style)))
+            (.setUint8 dview (+ entry-offset 21) (if (get shadow :hidden) 1 0))
+            (recur (inc i) (next shadows-seq)))))
+
+      (h/call wasm/internal-module "_set_shape_effects")
       nil)))

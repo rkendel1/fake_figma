@@ -1037,9 +1037,11 @@
 
     (shapes/set-shape-base-props shape)
 
+    ;; Batched blur + shadows in a single WASM call
+    (shapes/set-shape-effects blur shadows)
+
     ;; Remaining properties that need separate calls (variable-length or conditional)
     (set-shape-children children)
-    (set-shape-blur blur)
     (when (= type :group)
       (set-masked (boolean masked)))
     (when (= type :bool)
@@ -1052,7 +1054,6 @@
       (set-shape-svg-attrs svg-attrs))
     (when (and (some? content) (= type :svg-raw))
       (set-shape-svg-raw-content (get-static-markup shape)))
-    (set-shape-shadows shadows)
     (when (= type :text)
       (set-shape-grow-type grow-type))
 
