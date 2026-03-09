@@ -77,7 +77,7 @@
     [0.0 0.0 0.0 0.0]))
 
 (defn set-shape-base-props
-  "Set all base shape properties in a single WASM call.
+  "Set all base shape properties (and optionally children) in a single WASM call.
 
    This replaces the following individual calls:
    - use-shape
@@ -92,106 +92,127 @@
    - set-shape-selrect
    - set-shape-corners
    - set-shape-constraints (clear + h + v)
+   - set-shape-children (when include-children? is true)
 
    Returns nil."
-  [shape]
-  (when wasm/context-initialized?
-    (let [id           (dm/get-prop shape :id)
-          parent-id    (get shape :parent-id)
-          shape-type   (dm/get-prop shape :type)
+  ([shape] (set-shape-base-props shape false))
+  ([shape include-children?]
+   (when wasm/context-initialized?
+     (let [id           (dm/get-prop shape :id)
+           parent-id    (get shape :parent-id)
+           shape-type   (dm/get-prop shape :type)
 
-          clip-content (if (= shape-type :frame)
-                         (not (get shape :show-content))
-                         false)
-          hidden       (get shape :hidden false)
+           clip-content (if (= shape-type :frame)
+                          (not (get shape :show-content))
+                          false)
+           hidden       (get shape :hidden false)
 
-          flags        (cond-> 0
-                         clip-content (bit-or FLAG-CLIP-CONTENT)
-                         hidden       (bit-or FLAG-HIDDEN))
+           flags        (cond-> 0
+                          clip-content (bit-or FLAG-CLIP-CONTENT)
+                          hidden       (bit-or FLAG-HIDDEN))
 
-          blend-mode   (sr/translate-blend-mode (get shape :blend-mode))
-          constraint-h (let [c (get shape :constraints-h)]
-                         (if (some? c)
-                           (sr/translate-constraint-h c)
-                           CONSTRAINT-NONE))
-          constraint-v (let [c (get shape :constraints-v)]
-                         (if (some? c)
-                           (sr/translate-constraint-v c)
-                           CONSTRAINT-NONE))
+           blend-mode   (sr/translate-blend-mode (get shape :blend-mode))
+           constraint-h (let [c (get shape :constraints-h)]
+                          (if (some? c)
+                            (sr/translate-constraint-h c)
+                            CONSTRAINT-NONE))
+           constraint-v (let [c (get shape :constraints-v)]
+                          (if (some? c)
+                            (sr/translate-constraint-v c)
+                            CONSTRAINT-NONE))
 
-          opacity      (d/nilv (get shape :opacity) 1.0)
-          rotation     (d/nilv (get shape :rotation) 0.0)
+           opacity      (d/nilv (get shape :opacity) 1.0)
+           rotation     (d/nilv (get shape :rotation) 0.0)
 
-          ;; Transform matrix
-          [ta tb tc td te tf] (serialize-transform (get shape :transform))
+           ;; Transform matrix
+           [ta tb tc td te tf] (serialize-transform (get shape :transform))
 
-          ;; Selrect
-          selrect (get shape :selrect)
-          [sx1 sy1 sx2 sy2] (serialize-selrect selrect)
+           ;; Selrect
+           selrect (get shape :selrect)
+           [sx1 sy1 sx2 sy2] (serialize-selrect selrect)
 
-          ;; Corners
-          r1 (d/nilv (get shape :r1) 0.0)
-          r2 (d/nilv (get shape :r2) 0.0)
-          r3 (d/nilv (get shape :r3) 0.0)
-          r4 (d/nilv (get shape :r4) 0.0)
+           ;; Corners
+           r1 (d/nilv (get shape :r1) 0.0)
+           r2 (d/nilv (get shape :r2) 0.0)
+           r3 (d/nilv (get shape :r3) 0.0)
+           r4 (d/nilv (get shape :r4) 0.0)
 
-          ;; Allocate buffer and get DataView
-          offset (mem/alloc BASE-PROPS-SIZE)
-          heap   (mem/get-heap-u8)
-          dview  (js/DataView. (.-buffer heap))]
+           ;; Children (when batched)
+           children     (when include-children?
+                          (into [] (filter uuid?) (get shape :shapes)))
+           child-count  (if include-children? (count children) 0)
 
-      ;; Write id (offset 0, 16 bytes)
-      (write-uuid-to-heap dview offset id)
+           ;; Total buffer: 104 base + (4 child_count + 16*N child UUIDs) when batched
+           total-size   (if include-children?
+                          (+ BASE-PROPS-SIZE 4 (* child-count 16))
+                          BASE-PROPS-SIZE)
 
-      ;; Write parent_id (offset 16, 16 bytes)
-      (write-uuid-to-heap dview (+ offset 16) (d/nilv parent-id uuid/zero))
+           ;; Allocate buffer and get DataView
+           offset (mem/alloc total-size)
+           heap   (mem/get-heap-u8)
+           dview  (js/DataView. (.-buffer heap))]
 
-      ;; Write shape_type (offset 32, 1 byte)
-      (.setUint8 dview (+ offset 32) (sr/translate-shape-type shape-type))
+       ;; Write id (offset 0, 16 bytes)
+       (write-uuid-to-heap dview offset id)
 
-      ;; Write flags (offset 33, 1 byte)
-      (.setUint8 dview (+ offset 33) flags)
+       ;; Write parent_id (offset 16, 16 bytes)
+       (write-uuid-to-heap dview (+ offset 16) (d/nilv parent-id uuid/zero))
 
-      ;; Write blend_mode (offset 34, 1 byte)
-      (.setUint8 dview (+ offset 34) blend-mode)
+       ;; Write shape_type (offset 32, 1 byte)
+       (.setUint8 dview (+ offset 32) (sr/translate-shape-type shape-type))
 
-      ;; Write constraint_h (offset 35, 1 byte)
-      (.setUint8 dview (+ offset 35) constraint-h)
+       ;; Write flags (offset 33, 1 byte)
+       (.setUint8 dview (+ offset 33) flags)
 
-      ;; Write constraint_v (offset 36, 1 byte)
-      (.setUint8 dview (+ offset 36) constraint-v)
+       ;; Write blend_mode (offset 34, 1 byte)
+       (.setUint8 dview (+ offset 34) blend-mode)
 
-      ;; Padding at offset 37-39 (already zero from alloc)
+       ;; Write constraint_h (offset 35, 1 byte)
+       (.setUint8 dview (+ offset 35) constraint-h)
 
-      ;; Write opacity (offset 40, f32)
-      (.setFloat32 dview (+ offset 40) opacity true)
+       ;; Write constraint_v (offset 36, 1 byte)
+       (.setUint8 dview (+ offset 36) constraint-v)
 
-      ;; Write rotation (offset 44, f32)
-      (.setFloat32 dview (+ offset 44) rotation true)
+       ;; Padding at offset 37-39 (already zero from alloc)
 
-      ;; Write transform matrix (offset 48, 6 × f32)
-      (.setFloat32 dview (+ offset 48) ta true)
-      (.setFloat32 dview (+ offset 52) tb true)
-      (.setFloat32 dview (+ offset 56) tc true)
-      (.setFloat32 dview (+ offset 60) td true)
-      (.setFloat32 dview (+ offset 64) te true)
-      (.setFloat32 dview (+ offset 68) tf true)
+       ;; Write opacity (offset 40, f32)
+       (.setFloat32 dview (+ offset 40) opacity true)
 
-      ;; Write selrect (offset 72, 4 × f32)
-      (.setFloat32 dview (+ offset 72) sx1 true)
-      (.setFloat32 dview (+ offset 76) sy1 true)
-      (.setFloat32 dview (+ offset 80) sx2 true)
-      (.setFloat32 dview (+ offset 84) sy2 true)
+       ;; Write rotation (offset 44, f32)
+       (.setFloat32 dview (+ offset 44) rotation true)
 
-      ;; Write corners (offset 88, 4 × f32)
-      (.setFloat32 dview (+ offset 88) r1 true)
-      (.setFloat32 dview (+ offset 92) r2 true)
-      (.setFloat32 dview (+ offset 96) r3 true)
-      (.setFloat32 dview (+ offset 100) r4 true)
+       ;; Write transform matrix (offset 48, 6 × f32)
+       (.setFloat32 dview (+ offset 48) ta true)
+       (.setFloat32 dview (+ offset 52) tb true)
+       (.setFloat32 dview (+ offset 56) tc true)
+       (.setFloat32 dview (+ offset 60) td true)
+       (.setFloat32 dview (+ offset 64) te true)
+       (.setFloat32 dview (+ offset 68) tf true)
 
-      (h/call wasm/internal-module "_set_shape_base_props")
+       ;; Write selrect (offset 72, 4 × f32)
+       (.setFloat32 dview (+ offset 72) sx1 true)
+       (.setFloat32 dview (+ offset 76) sy1 true)
+       (.setFloat32 dview (+ offset 80) sx2 true)
+       (.setFloat32 dview (+ offset 84) sy2 true)
 
-      nil)))
+       ;; Write corners (offset 88, 4 × f32)
+       (.setFloat32 dview (+ offset 88) r1 true)
+       (.setFloat32 dview (+ offset 92) r2 true)
+       (.setFloat32 dview (+ offset 96) r3 true)
+       (.setFloat32 dview (+ offset 100) r4 true)
+
+       ;; Write children (offset 104+) when batched
+       (when include-children?
+         (.setUint32 dview (+ offset 104) child-count true)
+         (loop [i 0
+                cs (seq children)]
+           (when cs
+             (write-uuid-to-heap dview (+ offset 108 (* i 16)) (first cs))
+             (recur (inc i) (next cs)))))
+
+       (h/call wasm/internal-module "_set_shape_base_props")
+
+       nil))))
 
 ;; Binary layout for batched blur + shadows:
 ;;
