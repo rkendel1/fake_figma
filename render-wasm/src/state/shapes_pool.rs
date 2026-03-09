@@ -211,6 +211,39 @@ impl ShapesPoolImpl {
         self.modified_shape_cache.clear()
     }
 
+    /// Warm the extrect cache for all shapes by walking the tree bottom-up
+    /// (post-order DFS). This ensures that when a parent's extrect is computed,
+    /// all children already have cached values, avoiding deep recursive traversals.
+    /// Should be called after all shapes are loaded to pre-populate the cache
+    /// before the first tile rebuild.
+    pub fn warm_extrect_cache(&self) {
+        // Post-order DFS: visit children before parents so child caches
+        // are populated before parent tries to read them.
+        let mut stack: Vec<(Uuid, bool)> = vec![(Uuid::nil(), false)];
+
+        while let Some((id, children_visited)) = stack.pop() {
+            if let Some(shape) = self.get(&id) {
+                if shape.deleted() {
+                    continue;
+                }
+                if children_visited {
+                    // Children have been visited; now compute this shape's extrect
+                    if !id.is_nil() {
+                        // calculate_extrect will cache the result
+                        let _ = shape.calculate_extrect(self, 1.0);
+                    }
+                } else {
+                    // First visit: push self again (marked as children_visited),
+                    // then push children so they get processed first
+                    stack.push((id, true));
+                    for child_id in shape.children.iter() {
+                        stack.push((*child_id, false));
+                    }
+                }
+            }
+        }
+    }
+
     /// Invalidate the extrect cache for a shape and all its ancestors.
     /// This ensures that when a child's bounds change, parent extrect
     /// caches are also invalidated so they get recalculated on next access.

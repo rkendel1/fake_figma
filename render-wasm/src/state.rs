@@ -274,6 +274,10 @@ impl State {
         self.shapes.set_modifiers(modifiers);
     }
 
+    pub fn warm_extrect_cache(&self) {
+        self.shapes.warm_extrect_cache();
+    }
+
     pub fn touch_current(&mut self) {
         if let Some(current_id) = self.current_id {
             self.render_state.mark_touched(current_id);
