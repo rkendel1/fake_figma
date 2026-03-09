@@ -2362,10 +2362,27 @@ impl RenderState {
      */
     pub fn get_tiles_for_shape(&mut self, shape: &Shape, tree: ShapesPoolRef) -> TileRect {
         let scale = self.get_scale();
-        let extrect = self.get_cached_extrect(shape, tree, scale);
         let tile_size = tiles::get_tile_size(scale);
-        let shape_tiles = tiles::get_tiles_for_rect(extrect, tile_size);
         let interest_rect = &self.tile_viewbox.interest_rect;
+
+        // Fast path: check selrect against interest area first.
+        // For clipping shapes, selrect IS the bounds (no children extend beyond).
+        // For non-clipping shapes, this is a conservative early-out: if the selrect
+        // is outside the interest area, the shape is likely off-screen. We still
+        // compute full extrect for non-clipping shapes that pass the selrect check.
+        if shape.clip_content() {
+            let selrect_tiles = tiles::get_tiles_for_rect(shape.selrect, tile_size);
+            if selrect_tiles.x1() > interest_rect.x2()
+                || selrect_tiles.x2() < interest_rect.x1()
+                || selrect_tiles.y1() > interest_rect.y2()
+                || selrect_tiles.y2() < interest_rect.y1()
+            {
+                return TileRect(0, 0, -1, -1);
+            }
+        }
+
+        let extrect = self.get_cached_extrect(shape, tree, scale);
+        let shape_tiles = tiles::get_tiles_for_rect(extrect, tile_size);
         // Calculate the intersection of shape_tiles with interest_rect
         // This returns only the tiles that are both in the shape and in the interest area
         let intersection_x1 = shape_tiles.x1().max(interest_rect.x1());

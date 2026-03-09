@@ -211,6 +211,29 @@ impl ShapesPoolImpl {
         self.modified_shape_cache.clear()
     }
 
+    /// Invalidate the extrect cache for a shape and all its ancestors.
+    /// This ensures that when a child's bounds change, parent extrect
+    /// caches are also invalidated so they get recalculated on next access.
+    pub fn invalidate_extrect_with_ancestors(&mut self, id: &Uuid) {
+        let mut current_id = Some(*id);
+        while let Some(cid) = current_id {
+            if cid.is_nil() {
+                break;
+            }
+            if let Some(idx) = self.uuid_to_idx.get(&cid).copied() {
+                let shape = &self.shapes[idx];
+                // If cache is already empty, ancestors are also already invalidated
+                if shape.extrect_cache.borrow().is_none() {
+                    break;
+                }
+                self.shapes[idx].invalidate_extrect();
+                current_id = self.shapes[idx].parent_id;
+            } else {
+                break;
+            }
+        }
+    }
+
     pub fn set_modifiers(&mut self, modifiers: HashMap<Uuid, skia::Matrix>) {
         // Convert HashMap<Uuid, V> to HashMap<usize, V> using indices
         // Initialize the cache cells for affected shapes

@@ -74,9 +74,9 @@
 (def ^:const THROTTLE_DELAY_MS 10)
 
 ;; Number of shapes to process before yielding to browser
-(def ^:const SHAPES_CHUNK_SIZE 100)
+(def ^:const SHAPES_CHUNK_SIZE 500)
 ;; Threshold below which we use synchronous processing (no chunking overhead)
-(def ^:const ASYNC_THRESHOLD 100)
+(def ^:const ASYNC_THRESHOLD 500)
 
 ;; Re-export public WebGL functions
 (def capture-canvas-pixels webgl/capture-canvas-pixels)
@@ -103,11 +103,11 @@
 
 (defn- yield-to-browser
   "Returns a promise that resolves after yielding to the browser's event loop.
-   Uses requestAnimationFrame for smooth visual updates during loading."
+   Uses setTimeout(0) for minimal latency between chunks."
   []
   (p/create
    (fn [resolve _reject]
-     (js/requestAnimationFrame (fn [_] (resolve nil))))))
+     (js/setTimeout (fn [] (resolve nil)) 0))))
 
 ;; Based on app.main.render/object-svg
 (mf/defc object-svg
